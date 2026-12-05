@@ -231,7 +231,10 @@ impl Auth {
 }
 
 /// Where Claude Code keeps the login made with `/login` on Linux, under the session's
-/// `HOME`. `managed-settings.json` denies it to the mind's tools and its Bash sandbox.
+/// `HOME`. `managed-settings.json` denies it to the mind's tools, and hides `~/.claude`
+/// except `projects` and `shell-snapshots` from its Bash sandbox: Claude Code replaces
+/// the file at each renewal, which undoes a sandbox deny of the file alone for a command
+/// already running.
 pub fn login_file(state: &Path) -> PathBuf {
     state.join(".claude").join(".credentials.json")
 }

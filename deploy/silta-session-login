@@ -6,7 +6,7 @@
 # Code prints a URL, the person opens it on a device of their own, signs in and gives the
 # code back. Claude Code then keeps the login in the mind's home
 # (/var/lib/silta/<name>/.claude/.credentials.json) and renews it itself; the managed
-# settings deny the file to the mind's tools and to its Bash sandbox.
+# settings deny the file to the mind's tools and hide it from its Bash sandbox.
 #
 # Once the login is there, and only then, the mind's credential directory
 # /etc/silta/auth/<name> is switched to it: a token file (oauth-token, api-key,

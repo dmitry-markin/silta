@@ -42,6 +42,8 @@
     "failIfUnavailable": true,
     "allowUnsandboxedCommands": false,
     "filesystem": {
+      "denyRead": [ "~/.claude" ],
+      "allowRead": [ "~/.claude/projects", "~/.claude/shell-snapshots" ],
       "denyWrite": [
         "~/workspace/.claude",
         "~/workspace/AGENTS.md",
@@ -55,10 +57,7 @@
         { "name": "ANTHROPIC_AUTH_TOKEN", "mode": "deny" },
         { "name": "ANTHROPIC_API_KEY", "mode": "deny" }
       ],
-      "files": [
-        { "path": "/run/credentials", "mode": "deny" },
-        { "path": "~/.claude/.credentials.json", "mode": "deny" }
-      ]
+      "files": [ { "path": "/run/credentials", "mode": "deny" } ]
     }
   },
   "permissions": {
