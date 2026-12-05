@@ -85,6 +85,11 @@ or their Claude Console API key,
 
 sudo install -m 0600 /dev/stdin $auth/api-key
 
+or, for an account that may not use a long-lived token, a login as the session's user
+(it ends after a while and is then repeated the same way):
+
+sudo silta-session-login $name
+
 After this is done:
 
 sudo systemctl restart siltad

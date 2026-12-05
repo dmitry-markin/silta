@@ -82,9 +82,12 @@ Environment=CLAUDE_CODE_SUBAGENT_MODEL=claude-opus-5-5
 # - `oauth-token` (the person's subscription token, from claude setup-token)
 # - `api-key` (their Claude Console API key)
 # - `gateway-token` (their token for the gateway below; Claude Code offers no channels there, so such a mind receives nothing).
+# - `oauth-interactive` (an empty marker, for accounts that may not use a long-lived
+#   token: the credential is the login `silta-session-login` made as the mind's user,
+#   which Claude Code keeps in `~/.claude/.credentials.json` and renews itself).
 # systemd hands each file over as `auth_<file>`; a missing directory fails the start.
-# `silta-session` sets the variables Claude Code reads and drops every other credential
-# variable from its environment.
+# `silta-session` sets the variables Claude Code reads (none with the marker) and drops
+# every other credential variable from its environment.
 LoadCredential=auth:/etc/silta/auth/%i
 # The Anthropic-compatible endpoint of a mind with a `gateway-token`.
 Environment=SILTA_GATEWAY_URL=https://openrouter.ai/api

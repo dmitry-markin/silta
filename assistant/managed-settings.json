@@ -55,7 +55,10 @@
         { "name": "ANTHROPIC_AUTH_TOKEN", "mode": "deny" },
         { "name": "ANTHROPIC_API_KEY", "mode": "deny" }
       ],
-      "files": [ { "path": "/run/credentials", "mode": "deny" } ]
+      "files": [
+        { "path": "/run/credentials", "mode": "deny" },
+        { "path": "~/.claude/.credentials.json", "mode": "deny" }
+      ]
     }
   },
   "permissions": {
@@ -69,6 +72,7 @@
     "deny": [
       "Read(//proc/**)",
       "Read(//run/credentials/**)",
+      "Read(//var/lib/silta/*/.claude/.credentials.json)",
       "Edit(//var/lib/silta/*/.cache/**)",
       "Edit(//var/lib/silta/*/.claude.json)",
       "Edit(//var/lib/silta/*/.claude/AGENTS.md)",

@@ -147,14 +147,20 @@ const AUTH_VARS: [&str; 5] = [
 ];
 
 /// The session's credential, one per mind: the person's own subscription token, their
-/// Claude Console API key, or their token for a gateway that speaks the Anthropic API
+/// Claude Console API key, their token for a gateway that speaks the Anthropic API
 /// (OpenRouter; no channels there, Claude Code wants Anthropic's own authentication
-/// for them).
+/// for them), or the login an operator made as the session's user (`/login`), which
+/// Claude Code keeps and renews itself in [`login_file`].
 #[derive(Clone)]
 pub enum Auth {
     OAuth(String),
     ApiKey(String),
-    Gateway { url: String, token: String },
+    Gateway {
+        url: String,
+        token: String,
+    },
+    /// No variable is set: Claude Code falls back to its stored login.
+    Interactive,
 }
 
 impl std::fmt::Debug for Auth {
@@ -164,18 +170,27 @@ impl std::fmt::Debug for Auth {
             Auth::OAuth(_) => write!(f, "a subscription token"),
             Auth::ApiKey(_) => write!(f, "a Console API key"),
             Auth::Gateway { url, .. } => write!(f, "a gateway token for {url}"),
+            Auth::Interactive => write!(f, "the stored login"),
         }
     }
 }
 
+/// The marker file that selects [`Auth::Interactive`]; its content is ignored.
+const INTERACTIVE: &str = "oauth-interactive";
+
 impl Auth {
     /// From the unit's credentials directory, where `LoadCredential=auth:<dir>` puts
     /// each file of `/etc/silta/auth/<session>` as `auth_<file>`: exactly one of
-    /// `oauth-token`, `api-key` and `gateway-token`.
+    /// `oauth-token`, `api-key`, `gateway-token` and the marker `oauth-interactive`.
+    /// A token file that is empty counts as absent, the marker counts when it exists.
     pub fn load(credentials: &Path, gateway_url: Option<&str>) -> Result<Self, String> {
-        const FILES: [&str; 3] = ["oauth-token", "api-key", "gateway-token"];
+        const FILES: [&str; 4] = ["oauth-token", "api-key", "gateway-token", INTERACTIVE];
         let mut found = FILES.iter().filter_map(|file| {
-            std::fs::read_to_string(credentials.join(format!("auth_{file}")))
+            let path = credentials.join(format!("auth_{file}"));
+            if *file == INTERACTIVE {
+                return path.exists().then(|| (*file, String::new()));
+            }
+            std::fs::read_to_string(path)
                 .ok()
                 .map(|t| t.split_whitespace().collect::<String>())
                 .filter(|t| !t.is_empty())
@@ -190,6 +205,7 @@ impl Auth {
         match file {
             "oauth-token" => Ok(Auth::OAuth(token)),
             "api-key" => Ok(Auth::ApiKey(token)),
+            INTERACTIVE => Ok(Auth::Interactive),
             _ => match gateway_url.filter(|u| !u.is_empty()) {
                 Some(url) => Ok(Auth::Gateway {
                     url: url.to_owned(),
@@ -199,6 +215,25 @@ impl Auth {
             },
         }
     }
+
+    /// Whether the credential can be used at all: [`Auth::Interactive`] needs the login
+    /// an operator made as the session's user, under the state directory `state`.
+    pub fn check(&self, state: &Path) -> Result<(), String> {
+        let file = login_file(state);
+        if matches!(self, Auth::Interactive) && !file.is_file() {
+            return Err(format!(
+                "oauth-interactive, but there is no stored login ({}): log in as the session's user with silta-session-login",
+                file.display()
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Where Claude Code keeps the login made with `/login` on Linux, under the session's
+/// `HOME`. `managed-settings.json` denies it to the mind's tools and its Bash sandbox.
+pub fn login_file(state: &Path) -> PathBuf {
+    state.join(".claude").join(".credentials.json")
 }
 
 /// Which host line starts the session.
@@ -461,7 +496,9 @@ async fn run_once(
         .env("SILTA_SOCKET", &cfg.socket)
         .env("SILTA_INBOX", workspace.join("inbox"))
         .env("SILTA_READY_FILE", paths.channel_ready())
-        .env("DISABLE_AUTOUPDATER", "1");
+        .env("DISABLE_AUTOUPDATER", "1")
+        // The state lives under `HOME/.claude` (`state.rs`), the stored login included.
+        .env_remove("CLAUDE_CONFIG_DIR");
     if let Some(window) = cfg.window {
         // The window the check below holds Claude Code to, however it was given.
         cmd.env("CLAUDE_CODE_AUTO_COMPACT_WINDOW", window.to_string());
@@ -485,7 +522,8 @@ async fn run_once(
                 .env("ANTHROPIC_API_KEY", "")
                 .env("CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY", "1");
         }
-        None => {}
+        // Claude Code reads and renews its stored login when no variable names another.
+        Some(Auth::Interactive) | None => {}
     }
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())

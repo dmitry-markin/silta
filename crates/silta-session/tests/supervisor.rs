@@ -1200,6 +1200,10 @@ async fn each_credential_sets_its_own_variables_and_no_others() {
         auth_line("auth-gateway", gateway).await,
         "auth oauth=unset base=https://gateway.example/api token=gw key= discovery=1"
     );
+    assert_eq!(
+        auth_line("auth-interactive", Auth::Interactive).await,
+        "auth oauth=unset base=unset token=unset key=unset discovery=unset"
+    );
 }
 
 #[test]
@@ -1223,4 +1227,23 @@ fn the_credential_is_exactly_one_token_file() {
         load(Some("https://g")).unwrap(),
         "a gateway token for https://g"
     );
+    // The marker is empty, and is one credential like the others.
+    fx.set("auth_oauth-interactive", "");
+    assert!(load(Some("https://g")).is_err());
+    fs::remove_file(fx.home.join("auth_gateway-token")).unwrap();
+    assert_eq!(load(None).unwrap(), "the stored login");
+    // A token set aside by silta-session-login is not a credential.
+    fx.set("auth_oauth-token.disabled", "sub\n");
+    assert_eq!(load(None).unwrap(), "the stored login");
+}
+
+#[test]
+fn the_stored_login_must_exist_for_the_marker() {
+    let fx = Fixture::new("auth-check");
+    assert!(Auth::OAuth("sub".into()).check(&fx.home).is_ok());
+    let err = Auth::Interactive.check(&fx.home).unwrap_err();
+    assert!(err.contains(".claude/.credentials.json"), "{err}");
+    fs::create_dir(fx.home.join(".claude")).unwrap();
+    fx.set(".claude/.credentials.json", "{}");
+    assert!(Auth::Interactive.check(&fx.home).is_ok());
 }
