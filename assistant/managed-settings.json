@@ -75,6 +75,7 @@
       "Read(//var/lib/silta/*/.claude/.credentials.json)",
       "Edit(//var/lib/silta/*/.cache/**)",
       "Edit(//var/lib/silta/*/.claude.json)",
+      "Edit(//var/lib/silta/*/.claude/.credentials.json)",
       "Edit(//var/lib/silta/*/.claude/AGENTS.md)",
       "Edit(//var/lib/silta/*/.claude/CLAUDE.md)",
       "Edit(//var/lib/silta/*/.claude/agents/**)",
