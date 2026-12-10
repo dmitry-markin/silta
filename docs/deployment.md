@@ -46,6 +46,8 @@
    sudo install -m 0600 /dev/stdin /etc/silta/auth/user-1/api-key
    ```
    Paste the token, press Enter, then Ctrl-D.
+
+   If the account may not use long-lived tokens, [log the session in](#logging-a-session-in-instead-of-using-a-token) instead.
 9. Restart `siltad` for the new config to take effect and enable session `user-1`:
    ```bash
    sudo systemctl restart siltad
@@ -161,6 +163,22 @@ If clients mark the assistant's messages "Encrypted by a device not verified by 
 3. Start the daemon with `sudo systemctl start siltad`.
 
 The account's other sessions, such as the Element one it was registered with, become unverified, so it is advised to end such sessions first. The users will also see the warning that the assistant's identity was reset.
+
+### Logging a session in instead of using a token
+
+Some accounts may not use long-lived credentials such as the token from `claude setup-token` or an API key. A session of such an account uses a login made as the session's user instead:
+
+1. Run the login for session `<name>` (from `siltad.toml`) in a terminal:
+   ```bash
+   sudo silta-session-login <name>
+   ```
+   Claude Code prints a URL. The person the session belongs to opens it on their own device, signs in and gives the code back. Options after the name are passed to `claude auth login` (`--email <address>`, `--sso`).
+2. Restart the session with `sudo systemctl restart silta-session@<name>`.
+3. If the session had a token before, the command renamed it to `/etc/silta/auth/<name>/oauth-token.disabled` (or `api-key.disabled`). The token is still valid: delete the file once the session answers.
+
+The command writes the empty marker `/etc/silta/auth/<name>/oauth-interactive`, which makes `silta-session` start Claude Code without a credential variable, so that it uses the login. Claude Code keeps the login in `/var/lib/silta/<name>/.claude/.credentials.json` (hidden from the agent and its Bash sandbox) and renews it itself. Do not copy the file to another session or host: a login renewed from two places can be revoked.
+
+A login ends after a while. The command prints the dates; run it again before the earlier one, and restart the session afterwards. An ended login shows as a session that does not answer, which the daemon reports to the owner like any other silent session.
 
 ### Applying an edited persona to a running session
 

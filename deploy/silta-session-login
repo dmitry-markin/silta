@@ -1,0 +1,121 @@
+#!/usr/bin/env bash
+# Logs one Silta session (a "mind") in to its person's Claude subscription, for accounts
+# that may not use a long-lived token:  silta-session-login <name> [claude auth login options]
+#
+# As root, in a terminal. Runs `claude auth login` as the mind's user silta-<name>: Claude
+# Code prints a URL, the person opens it on a device of their own, signs in and gives the
+# code back. Claude Code then keeps the login in the mind's home
+# (/var/lib/silta/<name>/.claude/.credentials.json) and renews it itself; the managed
+# settings deny the file to the mind's tools and hide it from its Bash sandbox.
+#
+# Once the login is there, and only then, the mind's credential directory
+# /etc/silta/auth/<name> is switched to it: a token file (oauth-token, api-key,
+# gateway-token) is set aside as <file>.disabled, which silta-session ignores, and the
+# empty marker oauth-interactive is written, which tells silta-session to set no
+# credential variable. A failed or interrupted login leaves the directory as it was.
+#
+# It touches no unit: the mind keeps its old credential until the operator restarts it.
+#
+# A login ends, and using Claude Code does not extend it: run this again before the date
+# it prints. For a mind that already has the marker that is all a second run does.
+# Options after the name go to `claude auth login` (--email <address>, --sso).
+
+set -euo pipefail
+
+name="${1:-}"
+if [ -z "$name" ] || ! [[ "$name" =~ ^[a-z][a-z0-9-]*$ ]]; then
+  echo "usage: silta-session-login <name> [claude auth login options]    (the session name in siltad.toml)" >&2
+  exit 2
+fi
+
+shift
+
+# The contract checker (silta-check, /etc/silta/auth/check) takes a token or a key only.
+if [ "$name" = check ]; then
+  echo "silta-session-login: the contract checker cannot use a stored login" >&2
+  exit 2
+fi
+
+[ "$(id -u)" = 0 ] || { echo "silta-session-login: run as root" >&2; exit 1; }
+
+user="silta-$name"
+home="/var/lib/silta/$name"
+auth="/etc/silta/auth/$name"
+marker="$auth/oauth-interactive"
+claude=/opt/claude/.local/bin/claude
+
+if ! getent passwd "$user" > /dev/null || [ ! -d "$home" ]; then
+  echo "silta-session-login: no session $name (user $user, home $home); add it with silta-session-add $name" >&2
+  exit 1
+fi
+
+if [ ! -x "$claude" ]; then
+  echo "silta-session-login: $claude is missing" >&2
+  exit 1
+fi
+
+# As the session's user, with only what Claude Code needs in the environment: no
+# credential variable, so that the login made and the status read are the stored one's.
+as_user() {
+  runuser -u "$user" -- env -i HOME="$home" PATH=/usr/bin:/bin TERM="${TERM:-dumb}" DISABLE_AUTOUPDATER=1 "$@"
+}
+
+# `claude auth login` writes over the login the mind already has, if any: for a mind with
+# the marker, a login that fails the checks below is the one it would start with.
+left="$auth is left as it was"
+if [ -e "$marker" ]; then
+  left="the session's stored login may have been replaced, run this again before restarting it"
+fi
+
+cd "$home"
+as_user "$claude" auth login "$@"
+
+# `claude auth status` exits 0 when logged in and prints JSON with the method.
+status="$(as_user "$claude" auth status)" || {
+  echo "silta-session-login: $user is not logged in; $left" >&2
+  exit 1
+}
+
+if ! grep -Eq '"authMethod"[[:space:]]*:[[:space:]]*"claude\.ai"' <<< "$status"; then
+  echo "silta-session-login: the login of $user is not a Claude subscription login; $left:" >&2
+  echo "$status" >&2
+  exit 1
+fi
+
+echo
+
+as_user "$claude" auth status --text | grep -i '^ *sign-in' || true
+
+install -d -m 0700 -o root -g root /etc/silta/auth "$auth"
+
+disabled=()
+
+for file in oauth-token api-key gateway-token; do
+  if [ -e "$auth/$file" ]; then
+    mv -f "$auth/$file" "$auth/$file.disabled"
+    disabled+=("$auth/$file.disabled")
+  fi
+done
+
+if [ -e "$marker" ]; then
+  echo "session $name already uses its stored login ($marker)"
+else
+  install -m 0600 -o root -g root /dev/null "$marker"
+  echo "session $name now uses its stored login ($marker)"
+fi
+
+cat <<EOT
+
+Restart the session for the login to take effect:
+
+sudo systemctl restart "silta-session@$name.service"
+EOT
+
+if [ "${#disabled[@]}" -gt 0 ]; then
+  cat <<EOT
+
+The old credential was set aside and is still valid. Once the session answers, delete it:
+
+sudo rm ${disabled[*]}
+EOT
+fi

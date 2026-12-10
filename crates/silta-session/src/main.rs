@@ -136,7 +136,8 @@ fn main() -> ExitCode {
     eprintln!("silta-session {} starting", env!("SILTA_VERSION"));
     let auth = std::env::var_os("CREDENTIALS_DIRECTORY")
         .ok_or_else(|| "no credentials directory".to_owned())
-        .and_then(|dir| Auth::load(&PathBuf::from(dir), args.gateway_url.as_deref()));
+        .and_then(|dir| Auth::load(&PathBuf::from(dir), args.gateway_url.as_deref()))
+        .and_then(|auth| auth.check(&args.state).map(|()| auth));
     let auth = match auth {
         Ok(auth) => auth,
         Err(err) => {
