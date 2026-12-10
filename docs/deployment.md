@@ -176,7 +176,7 @@ Some accounts may not use long-lived credentials such as the token from `claude 
 2. Restart the session with `sudo systemctl restart silta-session@<name>`.
 3. If the session had a token before, the command renamed it to `/etc/silta/auth/<name>/oauth-token.disabled` (or `api-key.disabled`). The token is still valid: delete the file once the session answers.
 
-The command writes the empty marker `/etc/silta/auth/<name>/oauth-interactive`, which makes `silta-session` start Claude Code without a credential variable, so that it uses the login. Claude Code keeps the login in `/var/lib/silta/<name>/.claude/.credentials.json` and renews it itself. Do not copy the file to another session or host: a login renewed from two places can be revoked.
+The command writes the empty marker `/etc/silta/auth/<name>/oauth-interactive`, which makes `silta-session` start Claude Code without a credential variable, so that it uses the login. Claude Code keeps the login in `/var/lib/silta/<name>/.claude/.credentials.json` (hidden from the agent and its Bash sandbox) and renews it itself. Do not copy the file to another session or host: a login renewed from two places can be revoked.
 
 A login ends after a while. The command prints the dates; run it again before the earlier one, and restart the session afterwards. An ended login shows as a session that does not answer, which the daemon reports to the owner like any other silent session.
 
