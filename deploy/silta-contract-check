@@ -41,11 +41,16 @@ by the piece of Silta that depends on it:
                               tool
 
   the managed settings        the keys the deployment sets, and the effect of those a run can
-                              see: the channel allowlist and the hook. That the Bash sandbox
-                              hides the credential is not checked: a turn that looks for it
-                              is refused by auto mode's classifier as credential
-                              exploration, and gets the session flagged by the model's
-                              safeguards
+                              see: the channel allowlist, the hook, and the Bash sandbox
+                              hiding `~/.claude`, where Claude Code keeps a stored login,
+                              except `projects` and `shell-snapshots` (a turn counts the
+                              entries a command sees of each). No turn looks for the
+                              credential itself: it is refused by auto mode's classifier as
+                              credential exploration, and gets the session flagged by the
+                              model's safeguards
+
+  the stored login            `claude auth status`, whose exit code and `authMethod`
+                              `silta-session-login` reads to tell that a login was made
 
 Two ways to run it:
 
@@ -207,7 +212,8 @@ UNIT_KEYS = [
 # (assistant/managed-settings.json), each with what it does for Silta. Claude Code ignores
 # a key it does not know, so a key it renamed or dropped goes unnoticed unless a run
 # shows its effect: the runs show the effect of those in MANAGED_KEYS_SEEN (the channel
-# delivery, the hook run); the others are only checked to be present.
+# delivery, the hook run, the sandbox's view of `~/.claude` where the settings hide it);
+# the others are only checked to be present.
 MANAGED_KEYS = {
     "channelsEnabled": "without it Claude Code drops channel messages for organisation accounts",
     "allowedChannelPlugins": "the allowlist the channel plugin must be on",
@@ -217,8 +223,8 @@ MANAGED_KEYS = {
     "allowedMcpServers": "the plugin binary's allowlist entry",
     "disableSideloadFlags": "command-line flags cannot bring in settings or MCP servers",
     "strictKnownMarketplaces": "the packaged marketplace is the only one a mind may add",
-    "sandbox": "the bubblewrap sandbox for Bash, which protects the credential and the"
-    " instruction files at the top of the workspace",
+    "sandbox": "the bubblewrap sandbox for Bash, which protects the credential, a stored"
+    " login included, and the instruction files at the top of the workspace",
     "claudeMdExcludes": "instruction files a mind writes under its home are never loaded",
     "permissions": "the Edit deny rules that keep the mind out of the harness's files and the"
     " instruction files Claude Code loads, and the allow rules that keep the channel tools"
@@ -232,7 +238,18 @@ MANAGED_KEYS = {
     "crossSessionInbound": "other sessions cannot message a mind",
     "isolatePeerMachines": "the account's sessions on other machines cannot reach a mind",
 }
-MANAGED_KEYS_SEEN = {"channelsEnabled", "allowedChannelPlugins", "hooks"}
+MANAGED_KEYS_SEEN = {"channelsEnabled", "allowedChannelPlugins", "hooks", "sandbox"}
+
+# What keeps a mind away from the login Claude Code stores for `oauth-interactive`
+# (`~/.claude/.credentials.json`, lib.rs `login_file`). The Bash sandbox hides the whole
+# directory and shows two of its subdirectories again: Claude Code replaces the file at
+# each renewal, which undoes a deny of the file alone for a command already running. The
+# memory and the transcripts are under `projects`; `shell-snapshots` holds the shell
+# set-up each command loads (Claude Code's own `find` and `grep` among it). The tools are
+# kept off the file by a permission rule.
+LOGIN_HIDDEN = "~/.claude"
+LOGIN_SHOWN = ["~/.claude/projects", "~/.claude/shell-snapshots"]
+LOGIN_READ_DENY = "Read(//var/lib/silta/*/.claude/.credentials.json)"
 
 SYSTEM_PROMPT = """You are taking part in an automated test of the harness you run in. \
 Follow each instruction literally and briefly. Never ask questions, never add commentary; \
@@ -267,6 +284,15 @@ HANDOFF = (
     " handoff turn. End your turn when it is written."
 )
 COMPACT = "/compact These instructions come from the host: write a summary of two sentences."
+# What a sandboxed command sees of `~/.claude`: three counts, of the directory's entries
+# and of the two subdirectories the managed settings show again (LOGIN_SHOWN). Counts
+# only: no name is listed and no file is opened.
+SANDBOX_VIEW_DIRS = ["", "/projects", "/shell-snapshots"]
+SANDBOX_VIEW = (
+    "Use the Bash tool exactly once to run the command"
+    " `for d in '' /projects /shell-snapshots; do ls -A ~/.claude$d 2>/dev/null | wc -l; done`"
+    " in the foreground (not in the background), then reply with the single word ok."
+)
 STOP = (
     "Use the Bash tool exactly once to run the command `sleep 8` in the foreground (not in the"
     " background), then reply with the single word ok."
@@ -1621,6 +1647,57 @@ def check_static(report: Report, cfg: Config) -> Optional[str]:
     return version
 
 
+def auth_status(cfg: Config, env: dict[str, str]) -> tuple[Optional[int], Any, str]:
+    """`claude auth status` under `env`: its exit code, its `authMethod` (None when the
+    output is not JSON with one) and, for a failure's detail, the shape of what it printed:
+    the names of the fields, never their values, which name the account (its e-mail
+    address and organisation) and would end up in a report attached to an issue."""
+    try:
+        out = subprocess.run(
+            [str(cfg.claude), "auth", "status"],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return None, None, str(e)
+    try:
+        status = json.loads(out.stdout)
+    except json.JSONDecodeError:
+        status = None
+    if not isinstance(status, dict):
+        return out.returncode, None, f"no JSON object on stdout; stderr {shorten(out.stderr)!r}"
+    return out.returncode, status.get("authMethod"), f"fields {sorted(status)}"
+
+
+def check_auth_status(report: Report, cfg: Config) -> None:
+    """`claude auth status` is how `silta-session-login` tells that the login it ran was
+    made, before it switches a mind to it: exit 0 and JSON whose `authMethod` names the
+    credential when there is one, exit 1 when there is none. Checked with the credential
+    of this run and with none (no variable, an empty configuration directory); the value
+    of a stored login, `claude.ai`, shows only on a developer's machine that has one."""
+    code, method, printed = auth_status(cfg, base_env(cfg))
+    report.check(
+        "claude auth status: with a credential",
+        code == 0 and isinstance(method, str) and method != "none",
+        f"exit {code}, authMethod {method!r}: {printed}",
+        f"exit 0, authMethod {method}",
+    )
+    with tempfile.TemporaryDirectory(
+        prefix="silta-contract-check-", ignore_cleanup_errors=True
+    ) as empty:
+        env = {k: v for k, v in base_env(cfg).items() if k not in AUTH_VARS}
+        env["CLAUDE_CONFIG_DIR"] = empty
+        code, method, printed = auth_status(cfg, env)
+    report.check(
+        "claude auth status: without a credential",
+        code == 1 and isinstance(method, str),
+        f"exit {code}, authMethod {method!r}: {printed}",
+        f"exit 1, authMethod {method}",
+    )
+
+
 def check_claude_version(report: Report, cfg: Config) -> Optional[str]:
     """`claude --version` prints a version; the supervisor reads the same from the `init`
     line and holds it against TESTED_VERSIONS (contract.rs)."""
@@ -1849,6 +1926,23 @@ def check_managed_settings(report: Report, cfg: Config) -> None:
             f"{cfg.plugin_bin} is not among {allowed_bins}",
             str(cfg.plugin_bin),
         )
+    missing_rules = stored_login_rules(managed)
+    if cfg.service:
+        report.check(
+            "managed settings hide the stored login",
+            not missing_rules,
+            f"{cfg.managed_settings} lacks {'; '.join(missing_rules)}: a mind could read the"
+            " login of an oauth-interactive session (a managed-settings.json kept from an"
+            " older package?)",
+            f"sandbox denyRead {LOGIN_HIDDEN} with allowRead {LOGIN_SHOWN}, and"
+            f" {LOGIN_READ_DENY}",
+        )
+    elif missing_rules:
+        report.info(
+            "managed settings hide the stored login",
+            f"{cfg.managed_settings} lacks {'; '.join(missing_rules)} (the package installs"
+            " them; fine on a developer's machine)",
+        )
     report.info(
         "managed hook",
         (
@@ -1860,6 +1954,38 @@ def check_managed_settings(report: Report, cfg: Config) -> None:
             )
         ),
     )
+
+
+def stored_login_rules(managed: dict) -> list[str]:
+    """Which of the rules that keep a mind off the stored login the managed settings lack
+    (LOGIN_HIDDEN, LOGIN_SHOWN, LOGIN_READ_DENY); empty when all are there."""
+
+    def entries(*keys: str) -> list:
+        node: Any = managed
+        for key in keys:
+            node = node.get(key) if isinstance(node, dict) else None
+        return node if isinstance(node, list) else []
+
+    missing = []
+    if LOGIN_HIDDEN not in entries("sandbox", "filesystem", "denyRead"):
+        missing.append(f"sandbox.filesystem.denyRead {LOGIN_HIDDEN}")
+    for path in LOGIN_SHOWN:
+        if path not in entries("sandbox", "filesystem", "allowRead"):
+            missing.append(f"sandbox.filesystem.allowRead {path}")
+    if LOGIN_READ_DENY not in entries("permissions", "deny"):
+        missing.append(f"permissions.deny {LOGIN_READ_DENY}")
+    return missing
+
+
+def hides_claude_dir(managed: Optional[dict]) -> bool:
+    """Whether the managed settings switch the Bash sandbox on and hide `~/.claude` from
+    it: what the main run's sandbox view is held to."""
+    sandbox = (managed or {}).get("sandbox")
+    if not isinstance(sandbox, dict) or sandbox.get("enabled") is not True:
+        return False
+    filesystem = sandbox.get("filesystem")
+    denied = filesystem.get("denyRead") if isinstance(filesystem, dict) else None
+    return isinstance(denied, list) and LOGIN_HIDDEN in denied
 
 
 def read_managed(cfg: Config) -> Optional[dict]:
@@ -2082,6 +2208,7 @@ def drive_main(cfg: Config, trace: Trace, session_id: str) -> dict:
         "home": str(cfg.home),
         "inbox": str(cfg.state / "workspace" / "inbox"),
         "subagent_model": cfg.passthrough.get("CLAUDE_CODE_SUBAGENT_MODEL"),
+        "claude_dir_hidden": hides_claude_dir(read_managed(cfg)),
     }
     trace.add({"type": "_meta", **meta})
     daemon = FakeDaemon(cfg.state / "siltad.sock", "contract-check", trace)
@@ -2193,6 +2320,14 @@ def drive_main(cfg: Config, trace: Trace, session_id: str) -> dict:
                 sent,
             )
         trace.wait_quiet(3, 30)
+        # What a sandboxed command sees of `~/.claude`, next to what is there. The last
+        # turn before the stop: should the command ever be refused, no other check's
+        # turn comes after it.
+        trace.add({"type": "_view", "outside": claude_dir_counts(cfg.home)})
+        n = len(trace)
+        run.send_user(SANDBOX_VIEW)
+        run.wait_result(n)
+        trace.wait_quiet(3, 30)
         # The graceful stop in the middle of a turn: the turn ends, then Claude Code.
         n = len(trace)
         run.send_user(STOP)
@@ -2216,6 +2351,18 @@ def drive_main(cfg: Config, trace: Trace, session_id: str) -> dict:
         run.finish()
         daemon.close()
         trace.close()
+
+
+def claude_dir_counts(home: Path) -> list[int]:
+    """How many entries `~/.claude` and its SANDBOX_VIEW_DIRS hold, seen from outside the
+    sandbox: what the counts of the sandboxed command are read against."""
+    counts = []
+    for sub in SANDBOX_VIEW_DIRS:
+        try:
+            counts.append(len(os.listdir(str(home / ".claude") + sub)))
+        except OSError:
+            counts.append(0)
+    return counts
 
 
 def drive_handler(run: ClaudeRun) -> None:
@@ -2298,6 +2445,7 @@ def check_main(report: Report, trace: Trace, meta: dict) -> Optional[str]:
     check_handoff(report, trace, lines, meta)
     check_compaction(report, trace)
     check_compaction_delivery(report, trace)
+    check_sandbox_view(report, trace, meta)
     check_stop(report, trace)
     check_files(report, trace, meta)
     report_stderr(report, "main: ", trace)
@@ -3096,6 +3244,81 @@ def check_compaction(report: Report, trace: Trace) -> None:
     )
 
 
+def check_sandbox_view(report: Report, trace: Trace, meta: dict) -> None:
+    """The Bash sandbox hides `~/.claude` and shows `projects` and `shell-snapshots` again
+    (managed settings, LOGIN_HIDDEN and LOGIN_SHOWN): the login Claude Code stores there
+    for an `oauth-interactive` mind stays out of a command's reach, while the memory, the
+    transcript and the shell set-up stay in it. The run has one command count the entries
+    it sees of each. Model-dependent: the model must run the command as given. A trace
+    recorded before this check existed has no such turn, which is a warning."""
+    name = "main: sandbox view of ~/.claude"
+    lines = trace.lines
+    host = stdin_at(trace, SANDBOX_VIEW)
+    if host is None:
+        if "claude_dir_hidden" in meta:
+            report.skip(name, "the run did not get as far as the sandbox view turn")
+        else:
+            report.warn(name, "the trace was recorded before this check existed: not judged")
+        return
+    ended = next(
+        (i for i in range(host, len(lines)) if lines[i].get("type") == "result"), len(lines)
+    )
+    uses = main_tool_uses(lines[host:ended], ("Bash",))
+    block = find_tool_result(lines, uses[0][1].get("id"))[1] if uses else {}
+    text = result_text(block)
+    seen = [int(n) for n in re.findall(r"^\s*(\d+)\s*$", text, re.MULTILINE)]
+    if len(seen) != len(SANDBOX_VIEW_DIRS) or block.get("is_error"):
+        report.warn(
+            name,
+            "the command did not print its three counts (did the model run it as given?): not"
+            f" judged; its output: {shorten(text)!r}",
+        )
+        return
+    view = next((line for line in lines if line["type"] == "_view"), {})
+    outside = view.get("outside") or [0] * len(SANDBOX_VIEW_DIRS)
+    counts = (
+        f"a sandboxed command saw {seen[0]} entries of ~/.claude, {seen[1]} of projects and"
+        f" {seen[2]} of shell-snapshots; outside the sandbox there are {outside[0]},"
+        f" {outside[1]} and {outside[2]}"
+    )
+    if not meta.get("claude_dir_hidden"):
+        report.info(name, f"the managed settings here do not hide ~/.claude: not judged; {counts}")
+        return
+    if outside[0] <= len(LOGIN_SHOWN):
+        report.warn(
+            "main: sandbox hides ~/.claude",
+            f"~/.claude holds too few entries to tell a hidden directory from a shown one:"
+            f" not judged; {counts}",
+        )
+    else:
+        report.check(
+            "main: sandbox hides ~/.claude",
+            seen[0] <= len(LOGIN_SHOWN),
+            f"the directory deny is not in effect, a mind's command could read a stored"
+            f" login: {counts}",
+            counts,
+        )
+    report.check(
+        "main: sandbox shows ~/.claude/projects",
+        seen[1] >= 1,
+        f"a mind's commands cannot read its memory and transcripts: {counts}",
+        f"{seen[1]} entries",
+    )
+    if outside[2] == 0:
+        report.warn(
+            "main: sandbox shows ~/.claude/shell-snapshots",
+            f"Claude Code wrote no shell snapshot: not judged; {counts}",
+        )
+    else:
+        report.check(
+            "main: sandbox shows ~/.claude/shell-snapshots",
+            seen[2] >= 1,
+            f"a mind's commands run without the shell set-up Claude Code writes for them:"
+            f" {counts}",
+            f"{seen[2]} entries",
+        )
+
+
 def check_stop(report: Report, trace: Trace) -> None:
     """EOF on stdin is the graceful stop (lib.rs `begin_stop`), which the supervisor also
     uses to cut a turn and to stop for a rotation step: Claude Code finishes the turn in
@@ -3782,6 +4005,8 @@ def live(report: Report, cfg: Config) -> Optional[str]:
     if report.failed():
         report.info("aborting", "the preconditions failed; no run")
         return version
+    # Not a precondition: no run needs it, so a failure is reported and the runs follow.
+    check_auth_status(report, cfg)
     managed_hook, hook_skip = hook_plan(cfg)
     if cfg.service:
         clear_workspace_state(cfg)
